@@ -63,6 +63,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test test/diagnostics.test.mjs",
     "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
