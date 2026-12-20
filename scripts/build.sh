@@ -17,6 +17,7 @@ else
 fi
 
 npm run compile
+npm test
 npm run package
 
 shopt -s nullglob

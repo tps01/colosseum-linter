@@ -16,6 +16,8 @@ if (Test-Path "package-lock.json") {
 }
 
 npm run compile
+npm test
+if ($LASTEXITCODE -ne 0) { throw "npm test failed" }
 npm run package
 
 $Vsix = Get-ChildItem -Filter "colosseum-linter-*.vsix" | Sort-Object LastWriteTime -Descending | Select-Object -First 1

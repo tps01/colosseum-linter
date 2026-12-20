@@ -32,6 +32,10 @@ jobs:
       - name: Unit tests
         run: python -m pytest -q
 
+      - name: Extension diagnostics tests
+        working-directory: extension
+        run: npm ci && npm test
+
       - name: Build VSIX
         run: bash scripts/build.sh
 

@@ -13,7 +13,8 @@ export interface NamespaceCatalog {
 export function findColosseumAliases(source: string): string[] {
   const aliases = new Set<string>();
   const asImport = /^\s*import\s+colosseum\s+as\s+([A-Za-z_]\w*)/gm;
-  const plainImport = /^\s*import\s+colosseum\b(?!\s*\.)/gm;
+  // Bare ``import colosseum`` only — aliased imports must not also bind ``colosseum``.
+  const plainImport = /^\s*import\s+colosseum\b(?!\s+as\b)(?!\s*\.)/gm;
   let match: RegExpExecArray | null;
   while ((match = asImport.exec(source)) !== null) {
     aliases.add(match[1]);
@@ -24,46 +25,79 @@ export function findColosseumAliases(source: string): string[] {
   return [...aliases];
 }
 
-function lineIsCommentOrBlank(line: string): boolean {
-  const trimmed = line.trim();
-  return trimmed === "" || trimmed.startsWith("#");
-}
+/**
+ * Mark character offsets that sit inside a Python string or ``#`` comment.
+ * Offsets stay aligned with the original source (the buffer is not rewritten).
+ */
+export function maskStringAndCommentOffsets(source: string): Uint8Array {
+  const masked = new Uint8Array(source.length);
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next3 = source.slice(i, i + 3);
 
-/** Rough skip when the match sits inside a `#` comment on that line. */
-function matchInComment(line: string, matchIndexInLine: number): boolean {
-  const hash = line.indexOf("#");
-  return hash !== -1 && hash < matchIndexInLine;
-}
+    if (next3 === '"""' || next3 === "'''") {
+      const quote = next3;
+      for (let k = 0; k < 3 && i + k < source.length; k++) {
+        masked[i + k] = 1;
+      }
+      i += 3;
+      while (i < source.length) {
+        if (source.startsWith(quote, i)) {
+          for (let k = 0; k < 3 && i + k < source.length; k++) {
+            masked[i + k] = 1;
+          }
+          i += 3;
+          break;
+        }
+        if (source[i] === "\\" && i + 1 < source.length) {
+          masked[i] = 1;
+          masked[i + 1] = 1;
+          i += 2;
+          continue;
+        }
+        masked[i] = 1;
+        i += 1;
+      }
+      continue;
+    }
 
-/** Rough skip for matches inside quotes on the same line (no multi-line strings). */
-function matchInQuotes(line: string, matchIndexInLine: number): boolean {
-  let inSingle = false;
-  let inDouble = false;
-  let inTripleSingle = false;
-  let inTripleDouble = false;
-  for (let i = 0; i < matchIndexInLine; i++) {
-    const ch = line[i];
-    const next2 = line.slice(i, i + 3);
-    if (!inSingle && !inDouble && next2 === '"""') {
-      inTripleDouble = !inTripleDouble;
-      i += 2;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      masked[i] = 1;
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\" && i + 1 < source.length) {
+          masked[i] = 1;
+          masked[i + 1] = 1;
+          i += 2;
+          continue;
+        }
+        masked[i] = 1;
+        if (source[i] === quote) {
+          i += 1;
+          break;
+        }
+        if (source[i] === "\n") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
       continue;
     }
-    if (!inSingle && !inDouble && next2 === "'''") {
-      inTripleSingle = !inTripleSingle;
-      i += 2;
+
+    if (ch === "#") {
+      while (i < source.length && source[i] !== "\n") {
+        masked[i] = 1;
+        i += 1;
+      }
       continue;
     }
-    if (inTripleSingle || inTripleDouble) {
-      continue;
-    }
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-    } else if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-    }
+
+    i += 1;
   }
-  return inSingle || inDouble || inTripleSingle || inTripleDouble;
+  return masked;
 }
 
 export interface PathDiagnostic {
@@ -139,27 +173,23 @@ export function collectPathDiagnostics(
     return diagnostics;
   }
 
+  const masked = maskStringAndCommentOffsets(source);
   const aliasPattern = aliases.map(escapeRegExp).join("|");
-  const re = new RegExp(`\\b(?:${aliasPattern})\\.([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)`, "g");
+  // ``(?<!\\.)`` rejects attribute tails such as ``obj.col.equipment``.
+  const re = new RegExp(
+    `(?<!\\.)\\b(?:${aliasPattern})\\.([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)`,
+    "g",
+  );
 
   let match: RegExpExecArray | null;
   while ((match = re.exec(source)) !== null) {
     const fullStart = match.index;
+    if (masked[fullStart]) {
+      continue;
+    }
+
     const dotted = match[1];
     const parts = dotted.split(".");
-
-    // Locate line for quote/comment checks
-    const lineStart = source.lastIndexOf("\n", fullStart) + 1;
-    const lineEnd = source.indexOf("\n", fullStart);
-    const line = source.slice(lineStart, lineEnd === -1 ? source.length : lineEnd);
-    if (lineIsCommentOrBlank(line)) {
-      continue;
-    }
-    const indexInLine = fullStart - lineStart;
-    if (matchInComment(line, indexInLine) || matchInQuotes(line, indexInLine)) {
-      continue;
-    }
-
     const result = validatePath(parts, catalog);
     if (result.ok) {
       continue;
